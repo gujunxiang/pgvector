@@ -1,0 +1,45 @@
+name: package-windows
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/package-windows.yml
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-16-x64:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 16
+      - name: Build and test extension
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat" && ^
+          nmake /NOLOGO /F Makefile.win PG_CFLAGS="/DUSE_ASSERT_CHECKING" && ^
+          nmake /NOLOGO /F Makefile.win install && ^
+          nmake /NOLOGO /F Makefile.win installcheck PG_REGRESS=$(PGROOT)\bin\pg_regress
+      - name: Stage extension package
+        shell: pwsh
+        run: |
+          $out = "package"
+          New-Item -ItemType Directory -Force "$out/lib" | Out-Null
+          New-Item -ItemType Directory -Force "$out/share/extension" | Out-Null
+          Copy-Item "vector.dll" "$out/lib/vector.dll"
+          Copy-Item "vector.control" "$out/share/extension/vector.control"
+          Copy-Item "sql/vector--*.sql" "$out/share/extension/"
+          Copy-Item "sql/vector--0.8.7.sql" "$out/share/extension/"
+          Get-Content META.json | Out-File "$out/META.json" -Encoding utf8
+          Copy-Item "README.md" "$out/README.md"
+          Get-ChildItem $out -Recurse | Select-Object FullName, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pgvector-${{ github.sha }}-postgresql-16-windows-x64
+          path: package
+          if-no-files-found: error
+          retention-days: 14
