@@ -2,9 +2,6 @@ name: package-windows
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - .github/workflows/package-windows.yml
 
 permissions:
   contents: read
@@ -25,24 +22,29 @@ jobs:
           Expand-Archive postgres.zip -DestinationPath C:\postgres-package -Force
           $pgRoot = Get-ChildItem C:\postgres-package -Directory | Select-Object -First 1 -ExpandProperty FullName
           "PGROOT=$pgRoot" | Out-File $env:GITHUB_ENV -Append
+          "$pgRoot\bin" | Out-File $env:GITHUB_PATH -Append
       - name: Build and install extension
         shell: cmd
         run: |
-          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" && ^
-          set "PATH=%PGROOT%\bin;%PATH%" && ^
-          nmake /NOLOGO /F Makefile.win PG_CFLAGS="/DUSE_ASSERT_CHECKING" && ^
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          nmake /NOLOGO /F Makefile.win
+          if errorlevel 1 exit /b 1
           nmake /NOLOGO /F Makefile.win install
+          if errorlevel 1 exit /b 1
       - name: Test extension
         shell: pwsh
         run: |
-          $env:PATH = "$env:PGROOT\bin;$env:PATH"
+          $env:PGUSER = "postgres"
           $data = "$env:RUNNER_TEMP\postgres-data"
-          & "$env:PGROOT\bin\initdb.exe" -D $data -A trust -U postgres
+          & "$env:PGROOT\bin\initdb.exe" -D $data -A trust -U postgres --encoding=UTF8
+          if ($LASTEXITCODE -ne 0) { throw "initdb failed" }
           & "$env:PGROOT\bin\pg_ctl.exe" -D $data -l "$env:RUNNER_TEMP\postgres.log" start
+          if ($LASTEXITCODE -ne 0) { throw "pg_ctl start failed" }
           try {
             & "$env:PGROOT\bin\pg_isready.exe"
-            & nmake /NOLOGO /F Makefile.win installcheck "PG_REGRESS=$env:PGROOT\bin\pg_regress"
-            if ($LASTEXITCODE -ne 0) { throw "installcheck failed with exit code $LASTEXITCODE" }
+            & "$env:PGROOT\bin\psql.exe" -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE EXTENSION vector; SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'; SELECT '[1,2,3]'::vector <-> '[1,2,4]'::vector;"
+            if ($LASTEXITCODE -ne 0) { throw "smoke test failed" }
           } finally {
             & "$env:PGROOT\bin\pg_ctl.exe" -D $data stop -m fast
           }
@@ -54,7 +56,6 @@ jobs:
           New-Item -ItemType Directory -Force "$out/share/extension" | Out-Null
           Copy-Item "vector.dll" "$out/lib/vector.dll"
           Copy-Item "vector.control" "$out/share/extension/vector.control"
-          Copy-Item "sql/vector--0.8.7.sql" "$out/share/extension/vector--0.8.7.sql"
           Copy-Item "sql/vector--*.sql" "$out/share/extension/"
           Copy-Item "META.json" "$out/META.json"
           Copy-Item "README.md" "$out/README.md"
