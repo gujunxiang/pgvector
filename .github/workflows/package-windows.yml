@@ -9,21 +9,43 @@ on:
 permissions:
   contents: read
 
+env:
+  POSTGRES_VERSION: 16.16
+
 jobs:
   postgres-16-x64:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7
-      - uses: ankane/setup-postgres@v1
-        with:
-          postgres-version: 16
-      - name: Build and test extension
+      - name: Download PostgreSQL 16
+        shell: pwsh
+        run: |
+          $url = "https://get.enterprisedb.com/postgresql/postgresql-${env:POSTGRES_VERSION}-1-windows-x64-binaries.zip"
+          Invoke-WebRequest $url -OutFile postgres.zip
+          Expand-Archive postgres.zip -DestinationPath C:\postgres-package -Force
+          $pgRoot = Get-ChildItem C:\postgres-package -Directory | Select-Object -First 1 -ExpandProperty FullName
+          "PGROOT=$pgRoot" | Out-File $env:GITHUB_ENV -Append
+      - name: Build and install extension
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat" && ^
+          set "PATH=%PGROOT%\bin;%PATH%" && ^
           nmake /NOLOGO /F Makefile.win PG_CFLAGS="/DUSE_ASSERT_CHECKING" && ^
-          nmake /NOLOGO /F Makefile.win install && ^
-          nmake /NOLOGO /F Makefile.win installcheck PG_REGRESS=$(PGROOT)\bin\pg_regress
+          nmake /NOLOGO /F Makefile.win install
+      - name: Test extension
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:PGROOT\bin;$env:PATH"
+          $data = "$env:RUNNER_TEMP\postgres-data"
+          & "$env:PGROOT\bin\initdb.exe" -D $data -A trust -U postgres
+          & "$env:PGROOT\bin\pg_ctl.exe" -D $data -l "$env:RUNNER_TEMP\postgres.log" start
+          try {
+            & "$env:PGROOT\bin\pg_isready.exe"
+            & nmake /NOLOGO /F Makefile.win installcheck "PG_REGRESS=$env:PGROOT\bin\pg_regress"
+            if ($LASTEXITCODE -ne 0) { throw "installcheck failed with exit code $LASTEXITCODE" }
+          } finally {
+            & "$env:PGROOT\bin\pg_ctl.exe" -D $data stop -m fast
+          }
       - name: Stage extension package
         shell: pwsh
         run: |
@@ -32,9 +54,9 @@ jobs:
           New-Item -ItemType Directory -Force "$out/share/extension" | Out-Null
           Copy-Item "vector.dll" "$out/lib/vector.dll"
           Copy-Item "vector.control" "$out/share/extension/vector.control"
+          Copy-Item "sql/vector--0.8.7.sql" "$out/share/extension/vector--0.8.7.sql"
           Copy-Item "sql/vector--*.sql" "$out/share/extension/"
-          Copy-Item "sql/vector--0.8.7.sql" "$out/share/extension/"
-          Get-Content META.json | Out-File "$out/META.json" -Encoding utf8
+          Copy-Item "META.json" "$out/META.json"
           Copy-Item "README.md" "$out/README.md"
           Get-ChildItem $out -Recurse | Select-Object FullName, Length
       - uses: actions/upload-artifact@v4
